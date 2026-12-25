@@ -663,15 +663,27 @@ const viewURL=()=>{const[o,r]=($('#shRepo').value.trim()||defRepo()).split('/');
 function shFill(){const c=shGet();if(c.pass&&!$('#shPass').value){$('#shPass').value=c.pass;$('#shPass2').value=c.pass}if(c.token&&!$('#shTok').value)$('#shTok').value=c.token;$('#shRepo').value=$('#shRepo').value||c.repo||defRepo();$('#shRem').checked=!!c.rem;$('#shAuto').checked=!!c.auto;
  $('#shStat').textContent=c.last?`آخر نشر: ${c.last.replace('T',' ').slice(0,16)} · رابط المشاهدة: ${viewURL()}`:'لم تُنشر نسخة للمشاهدة بعد.'}
 function shPass(){const a=$('#shPass').value,b=$('#shPass2').value;if(a.length<10){toast('كلمة السر قصيرة: 10 أحرف على الأقل');return null}if(a!==b){toast('كلمتا السر غير متطابقتين');return null}return a}
-function shKeep(){const rem=$('#shRem').checked;shSet({rem,auto:$('#shAuto').checked,repo:$('#shRepo').value.trim(),pass:rem?$('#shPass').value:'',token:rem?$('#shTok').value.trim():''})}
-async function ghPut(text,repo,token){const url=`https://api.github.com/repos/${repo}/contents/${FILE}`,H={Authorization:'Bearer '+token,Accept:'application/vnd.github+json'};
- let sha;const g=await fetch(url+'?t='+Date.now(),{headers:H,cache:'no-store'});if(g.ok)sha=(await g.json()).sha;else if(g.status!==404)throw g.status;
- const p=await fetch(url,{method:'PUT',headers:H,body:JSON.stringify({message:'تحديث نسخة المشاهدة',content:btoa(text),...(sha?{sha}:{})})});if(!p.ok)throw p.status}
+function shKeep(){const rem=$('#shRem').checked;shSet({rem,auto:$('#shAuto').checked,repo:$('#shRepo').value.trim(),pass:rem?$('#shPass').value:'',token:rem?cleanTok($('#shTok').value):''})}
+const cleanTok=t=>String(t||'').replace(/[^\x21-\x7E]/g,'');
+const cleanRepo=r=>String(r||'').trim().replace(/^https?:\/\/github\.com\//i,'').replace(/\.git$/,'').replace(/\/+$/,'');
+async function ghErr(r,step){let m='';try{m=(await r.json()).message||''}catch{}return{s:r.status,m,step}}
+async function ghPut(text,repo,token){const H={Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
+ const u=await fetch('https://api.github.com/user',{headers:H,cache:'no-store'});if(!u.ok)throw await ghErr(u,'user');
+ const r=await fetch(`https://api.github.com/repos/${repo}`,{headers:H,cache:'no-store'});if(!r.ok)throw await ghErr(r,'repo');
+ const url=`https://api.github.com/repos/${repo}/contents/${FILE}`;
+ let sha;const g=await fetch(url+'?t='+Date.now(),{headers:H,cache:'no-store'});if(g.ok)sha=(await g.json()).sha;else if(g.status!==404)throw await ghErr(g,'read');
+ const p=await fetch(url,{method:'PUT',headers:H,body:JSON.stringify({message:'تحديث نسخة المشاهدة',content:btoa(text),...(sha?{sha}:{})})});if(!p.ok)throw await ghErr(p,'write')}
+function ghMsg(e){if(!e||!e.s)return'تعذّر الاتصال بـ GitHub. تحقق من الإنترنت وحاول مجدداً.';const c=` (رمز ${e.s}${e.m?': '+e.m:''})`;
+ if(e.step==='user')return(e.s===401?'المفتاح غير صحيح أو منتهي الصلاحية أو محذوف. انسخه من جديد كاملاً والصقه.':'GitHub رفض المفتاح.')+c;
+ if(e.step==='repo')return(e.s===404?'المفتاح صالح لكنه لا يشمل هذا المستودع، أو اسم المستودع خطأ. عند إنشاء المفتاح اختر Only select repositories ثم maher-finance.':'لا يمكن قراءة المستودع بهذا المفتاح.')+c;
+ if(e.s===403||e.s===404)return'المفتاح يشمل المستودع لكن بلا صلاحية الكتابة. عدّل المفتاح: Repository permissions ← Contents ← Read and write. (المفتاح الكلاسيكي يحتاج صلاحية repo أو public_repo).'+c;
+ if(e.s===409||e.s===422)return'تعارض مع نسخة أحدث على GitHub. اضغط «نشر» مرة أخرى.'+c;
+ return'تعذّر النشر'+c}
 let pubBusy=false;
 async function publish(pass,repo,token,quiet){if(pubBusy)return;pubBusy=true;try{if(!quiet)toast('جارٍ التشفير والنشر…',null,null,20000);await ghPut(await seal(snapshot(),pass),repo,token);shSet({last:new Date().toISOString()});toast(quiet?'تم تحديث نسخة المشاهدة':'تم النشر. يظهر التحديث للمشاهدين خلال دقيقة أو اثنتين.');if(view==='tools')shFill()}
- catch(e){toast(e===401||e===403?'المفتاح غير صالح أو بلا صلاحية الكتابة على المستودع':e===404?'لم أجد المستودع. تحقق من اسمه وصلاحية المفتاح':'تعذّر النشر. تحقق من الاتصال وحاول مجدداً')}finally{pubBusy=false}}
-let pubT;function schedulePub(){const c=shGet();if(!c.auto||!c.pass||!c.token)return;clearTimeout(pubT);pubT=setTimeout(()=>publish(c.pass,c.repo||defRepo(),c.token,true),45000)}
-$('#shGo').onclick=async()=>{const p=shPass();if(!p)return;const tok=$('#shTok').value.trim(),repo=$('#shRepo').value.trim()||defRepo();if(!tok){toast('ألصق مفتاح GitHub أولاً، أو استخدم «تنزيل الملف المشفّر»');return}if(!TX.size&&!await ask('لا توجد حركات','ستُنشر نسخة فارغة. متابعة؟'))return;shKeep();await publish(p,repo,tok,false)};
+ catch(e){const m=ghMsg(e);toast(m,null,null,15000);$('#shStat').textContent='فشل النشر: '+m}finally{pubBusy=false}}
+let pubT;function schedulePub(){const c=shGet();if(!c.auto||!c.pass||!c.token)return;clearTimeout(pubT);pubT=setTimeout(()=>publish(c.pass,cleanRepo(c.repo)||defRepo(),cleanTok(c.token),true),45000)}
+$('#shGo').onclick=async()=>{const p=shPass();if(!p)return;const tok=cleanTok($('#shTok').value),repo=cleanRepo($('#shRepo').value)||defRepo();$('#shTok').value=tok;$('#shRepo').value=repo;if(!tok){toast('ألصق مفتاح GitHub أولاً، أو استخدم «تنزيل الملف المشفّر»');return}if(!TX.size&&!await ask('لا توجد حركات','ستُنشر نسخة فارغة. متابعة؟'))return;shKeep();await publish(p,repo,tok,false)};
 $('#shDl').onclick=async()=>{const p=shPass();if(!p)return;shKeep();save(FILE,await seal(snapshot(),p))};
 $('#shCopy').onclick=()=>copyText(viewURL());
 ['#shRem','#shAuto','#shRepo'].forEach(i=>$(i).onchange=()=>{if($('#shAuto').checked&&!$('#shRem').checked){$('#shRem').checked=true;toast('التحديث التلقائي يحتاج تذكّر كلمة السر والمفتاح على هذا الجهاز')}shKeep()});
